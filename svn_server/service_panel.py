@@ -291,6 +291,14 @@ class _ServiceTab(QWidget):
 
             self._run_helper_script(["write_systemd_unit", unit_content])
             self._run_helper_script(["enable_systemd_unit"])
+            # `enable_systemd_unit` runs `systemctl enable --now`, which only
+            # *starts* the unit if it wasn't already running -- an already-
+            # active svnserve keeps running with its OLD --root until
+            # explicitly restarted, even though the unit file on disk (and
+            # the daemon's definition of it, after daemon-reload above) was
+            # just updated. Force a restart so a root-directory change
+            # actually takes effect immediately, not just on next boot.
+            self._run_helper_script(["restart_service"])
 
     def _check_and_create_svn_user_group(self) -> bool:
         """
@@ -446,6 +454,18 @@ class ServicePanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         tabs = QTabWidget()
-        tabs.addTab(_ServiceTab(), "Service")
+        self._service_tab = _ServiceTab()
+        tabs.addTab(self._service_tab, "Service")
         tabs.addTab(_PerformanceTab(), "Performance")
         layout.addWidget(tabs)
+
+    def sync_systemd_root_if_installed(self) -> None:
+        """If svnserve.service is already installed, offer to update its
+        --root argument (and restart it) to match the current repo root.
+
+        No-op if the service was never installed -- changing the repo root
+        shouldn't be the thing that first offers to set up system-wide
+        network serving for someone who hasn't opted into that.
+        """
+        if os.path.exists("/etc/systemd/system/svnserve.service"):
+            self._service_tab._on_install_systemd_service()

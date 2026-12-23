@@ -29,6 +29,7 @@ class ServerSettingsDialog(QDialog):
     """Settings dialog persisting to QSettings under 'General/' and 'Server/' keys."""
 
     theme_changed = Signal(str)  # emits new theme value when it changes on OK
+    repo_root_changed = Signal(str)  # emits new repo root when it changes on OK
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -98,6 +99,22 @@ class ServerSettingsDialog(QDialog):
         row_layout.addWidget(self._repo_root_edit)
         row_layout.addWidget(browse)
         form.addRow("Repository root:", row)
+
+        self._public_hostname_edit = QLineEdit()
+        self._public_hostname_edit.setPlaceholderText(
+            "Leave empty to auto-detect (<system hostname>), if ipbased hostname add ip+.local here"
+        )
+        self._public_hostname_edit.setToolTip(
+            "Hostname used to build the 'Checkout URL' shown for each repository "
+            "(svn://<this>/<repo-name>).\n\n"
+            "Leave empty to auto-detect this machine's system hostname with a "
+            "'.local' suffix (Optional: works out of the box on a LAN via mDNS/Avahi).\n\n"
+            "Set this explicitly if clients reach this server by a different name "
+            "-- e.g. a real domain (mydomain.com), a public IP, or a NAT/port-"
+            "forwarded address. The system hostname is often unrelated to that "
+            "and '.local' only resolves on the same local network."
+        )
+        form.addRow("Server hostname:", self._public_hostname_edit)
 
         # Global password file
         gp_row = QWidget()
@@ -191,6 +208,8 @@ class ServerSettingsDialog(QDialog):
 
         self._repo_root_edit.setText(s.value("Server/repo_root", ""))
 
+        self._public_hostname_edit.setText(s.value("Server/public_hostname", ""))
+
         self._global_passwd_edit.setText(s.value("Server/global_passwd_file", "/etc/svn/passwd"))
 
         self._global_authz_edit.setText(s.value("Server/global_authz_file", "/etc/svn/authz"))
@@ -256,8 +275,35 @@ class ServerSettingsDialog(QDialog):
             else:
                 QMessageBox.warning(self, "Aborted", "Repository root does not exist. Settings not saved.")
                 return
+        elif repo_root and not os.access(repo_root, os.W_OK):
+            # The directory already exists but isn't writable by whoever is
+            # running this GUI -- e.g. /home/svn, which `useradd -m` creates
+            # at mode 0750 (owner rwx, group r-x only, per HOME_MODE in
+            # /etc/login.defs): even a user who's a svnserver group member
+            # can list it but can't create repos in it. The "doesn't exist"
+            # branch above never catches this since the directory is there;
+            # re-apply the same ownership/permission fix explicitly.
+            reply = QMessageBox.question(
+                self,
+                "Fix Repository Root Permissions",
+                f"This directory exists but isn't writable:\n<b>{repo_root}</b>\n\n"
+                f"Do you want to set its ownership and permissions for the '{self._SVN_USER}' user "
+                f"(and the '{self._SVN_GROUP}' group) now?\n\n"
+                "Administrative privileges will be required.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._run_helper_script(
+                    ["set_ownership", repo_root, self._SVN_USER, self._SVN_GROUP]
+                )
+            else:
+                QMessageBox.warning(self, "Aborted", "Repository root is not writable. Settings not saved.")
+                return
 
+        old_root = s.value("Server/repo_root", "")
         s.setValue("Server/repo_root", repo_root)
+
+        s.setValue("Server/public_hostname", self._public_hostname_edit.text().strip())
 
         s.setValue(
             "Server/global_passwd_file", self._global_passwd_edit.text().strip() or "/etc/svn/passwd"
@@ -285,6 +331,9 @@ class ServerSettingsDialog(QDialog):
 
         if new_theme != old_theme:
             self.theme_changed.emit(new_theme)
+
+        if repo_root and repo_root != old_root:
+            self.repo_root_changed.emit(repo_root)
 
     # ------------------------------------------------------------------
     # Slots

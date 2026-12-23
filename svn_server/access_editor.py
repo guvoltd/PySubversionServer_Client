@@ -688,8 +688,11 @@ class _ServerConfigTab(QWidget):
         self._anon_combo.setCurrentText(config.anon_access)
         self._auth_combo.setCurrentText(config.auth_access)
         self._realm_edit.setText(config.realm)
-        # Password DB is now global and read-only in this view
-        global_passwd = self._settings.value("Server/global_passwd_file", "")
+        # Password DB is global and read-only in this view (set in Settings).
+        # Match Settings dialog's own fallback default -- if it's ever empty
+        # here (e.g. Settings was never opened), Save would now write that
+        # empty value into this repo's svnserve.conf, breaking auth.
+        global_passwd = self._settings.value("Server/global_passwd_file", "") or "/etc/svn/passwd"
         self._passwd_edit.setText(global_passwd)
         self._authz_edit.setText(config.authz_db)
 
@@ -728,11 +731,12 @@ class _ServerConfigTab(QWidget):
         form.addRow("Realm:", self._realm_edit)
 
         self._passwd_edit = QLineEdit("passwd")
-        self._passwd_edit.setReadOnly(True) # Make this read-only
+        self._passwd_edit.setReadOnly(True)
         self._passwd_edit.textChanged.connect(lambda _: self.changed.emit())
         form.addRow("Password DB:", self._passwd_edit)
-        self._passwd_edit.setReadOnly(False)
-        self._passwd_edit.setToolTip("Path to the password file, relative to the conf/ directory (e.g., 'passwd') or absolute.")
+        self._passwd_edit.setToolTip(
+            "Shared across all repositories -- set in Settings > Global password file."
+        )
 
         self._authz_edit = QLineEdit("authz")
         self._authz_edit.textChanged.connect(lambda _: self.changed.emit())
@@ -776,14 +780,24 @@ class AccessEditor(QWidget):
             logger.debug("Loading repository info...")
             info = svc.repo_info(repo_path)
 
-            try:
-                hostname = subprocess.check_output(['hostname'], text=True).strip()
-                if not hostname:
+            # Prefer an explicit override -- the system hostname is often
+            # unrelated to how clients actually reach this machine (a real
+            # domain, a public IP, a NAT/port-forwarded address, ...), and
+            # blindly appending ".local" (mDNS/Avahi) only ever resolves on
+            # the same local network segment.
+            public_host = self._settings.value("Server/public_hostname", "").strip()
+            if public_host:
+                host_for_url = public_host
+            else:
+                try:
+                    hostname = subprocess.check_output(['hostname'], text=True).strip()
+                    if not hostname:
+                        hostname = "localhost"
+                except (subprocess.CalledProcessError, FileNotFoundError):
                     hostname = "localhost"
-            except (subprocess.CalledProcessError, FileNotFoundError):
-                hostname = "localhost"
+                host_for_url = f"{hostname}.local"
 
-            url = f"svn://{hostname}.local/{info.name}"
+            url = f"svn://{host_for_url}/{info.name}"
 
             self._lbl_path.setText(info.path)
             self._lbl_url.setText(url)
@@ -1096,9 +1110,16 @@ class AccessEditor(QWidget):
             config = self._config_tab.get_config()
             config_data = None
             if config:
+                # privileged_config_writer.py's svnserve_conf handling reads
+                # these with hyphenated keys (matching svnserve.conf's own
+                # INI key names, and matching how repo_manager.py's
+                # _write_default_svnserve_conf already sends them) -- using
+                # underscores here meant config_data.get('anon-access', ...)
+                # etc. never found a match and silently kept the file's old
+                # value no matter what was entered in the UI.
                 config_data = {
-                    "anon_access": config.anon_access, "auth_access": config.auth_access,
-                    "password_db": config.password_db, "authz_db": config.authz_db,
+                    "anon-access": config.anon_access, "auth-access": config.auth_access,
+                    "password-db": config.password_db, "authz-db": config.authz_db,
                     "realm": config.realm
                 }
                 logger.debug("Generated svnserve.conf data.")

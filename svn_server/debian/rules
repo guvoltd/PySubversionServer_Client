@@ -12,6 +12,9 @@ override_dh_install:
 	# Now, manually install our privileged helper and polkit policy
 	install -d $(CURDIR)/debian/svn-server-admin/usr/bin
 	install -m 755 resources/system-helper.sh $(CURDIR)/debian/svn-server-admin/usr/bin/svn-server-admin-helper
+	# system-helper.sh invokes this as "$(dirname "$0")/privileged_config_writer.py",
+	# i.e. it expects to find it next to itself -- must be installed alongside.
+	install -m 755 resources/privileged_config_writer.py $(CURDIR)/debian/svn-server-admin/usr/bin/privileged_config_writer.py
 	install -d $(CURDIR)/debian/svn-server-admin/usr/share/polkit-1/actions
 	install -m 644 resources/org.svnsuite.svnserveradmin.policy.xml $(CURDIR)/debian/svn-server-admin/usr/share/polkit-1/actions/org.svnsuite.svnserveradmin.policy.xml
 

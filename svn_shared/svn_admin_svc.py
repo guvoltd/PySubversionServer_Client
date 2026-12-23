@@ -88,8 +88,26 @@ def list_repos(root: str) -> list[RepoInfo]:
     if not os.path.isdir(root):
         raise SvnNotFoundError(f"Repository root not found: {root}")
 
+    try:
+        entries = sorted(os.listdir(root))
+    except PermissionError as exc:
+        # Listing the root runs as the desktop user (unprivileged), not via
+        # the pkexec helper -- this is what a repo root the user can't yet
+        # read looks like, most commonly /home/svn right after being added
+        # to the svnserver group: that change needs a fresh login session
+        # to take effect, so it silently doesn't apply to the app's current
+        # process.
+        raise PermissionError(
+            f"Permission denied reading repository root: {root}\n\n"
+            "If you were just added to the 'svnserver' group (via the "
+            "Permissions Setup prompt or Settings), that requires logging "
+            "out and back in before it takes effect in this session. "
+            "Otherwise, check the directory's ownership/permissions in "
+            "Settings > Repository root."
+        ) from exc
+
     repos: list[RepoInfo] = []
-    for entry in sorted(os.listdir(root)):
+    for entry in entries:
         candidate = os.path.join(root, entry)
         # A valid SVN repo has a db/ and format file.
         if os.path.isdir(candidate) and os.path.exists(os.path.join(candidate, "format")):

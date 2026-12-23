@@ -440,35 +440,39 @@ class ServerMainWindow(QMainWindow):
             self._run_helper_script(["add_firewall_rule"])
 
     def _check_user_group_membership(self) -> None:
-        """On startup, check if the user is in the svnserver group and prompt to add them if not."""
+        """On startup, check if the user is in the svnserver group and prompt to add them if not.
+
+        Creates the group first if it doesn't exist yet (e.g. running from
+        source/dev, or installed via a path other than the .deb package,
+        which creates it in postinst) -- `usermod -a -G` would otherwise
+        just fail outright, so there was previously a chicken-and-egg gap
+        where this check silently no-op'd until *something else* happened
+        to create the group first.
+        """
         try:
-            # 1. Check if svnserver group exists. If not, do nothing.
-            #    The user will be prompted to create it in the Service Panel.
-            all_system_groups = [g.gr_name for g in grp.getgrall()]
-            if self._SVN_GROUP not in all_system_groups:
-                return
+            group_exists = self._SVN_GROUP in [g.gr_name for g in grp.getgrall()]
 
-            # 2. Check if current user is already in the group.
             username = getpass.getuser()
-            user_groups = [g.gr_name for g in grp.getgrall() if username in g.gr_mem]
-            primary_group_gid = pwd.getpwnam(username).pw_gid
-            primary_group = grp.getgrgid(primary_group_gid).gr_name
-            user_groups.append(primary_group)
+            if group_exists:
+                user_groups = [g.gr_name for g in grp.getgrall() if username in g.gr_mem]
+                primary_group_gid = pwd.getpwnam(username).pw_gid
+                primary_group = grp.getgrgid(primary_group_gid).gr_name
+                user_groups.append(primary_group)
+                if self._SVN_GROUP in user_groups:
+                    return  # User is already a member, nothing to do.
 
-            if self._SVN_GROUP in user_groups:
-                return  # User is already a member, nothing to do.
-
-            # 3. If not a member, ask to add them.
             reply = QMessageBox.question(
                 self,
                 "Permissions Setup",
                 f"For the best experience, your user account (<b>{username}</b>) should be a member of the '<b>{self._SVN_GROUP}</b>' group. "
                 "This allows you to create and manage repositories in the repository root (e.g., /var/svn) without running this application as root.\n\n"
-                f"Do you want to add '<b>{username}</b>' to the '<b>{self._SVN_GROUP}</b>' group now?\n\n"
+                f"Do you want to {'create the group and ' if not group_exists else ''}add '<b>{username}</b>' to the '<b>{self._SVN_GROUP}</b>' group now?\n\n"
                 "Administrative privileges are required. You will need to log out and log back in for the change to take effect.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if reply == QMessageBox.StandardButton.Yes:
+                if not group_exists:
+                    self._run_helper_script(["add_group", self._SVN_GROUP])
                 self._run_helper_script(["add_user_to_group", username, self._SVN_GROUP])
 
         except (KeyError, AttributeError, ImportError):
@@ -566,6 +570,7 @@ class ServerMainWindow(QMainWindow):
     def _on_open_settings(self) -> None:
         dlg = ServerSettingsDialog(self)
         dlg.theme_changed.connect(self._apply_theme)
+        dlg.repo_root_changed.connect(lambda _root: self._service_panel.sync_systemd_root_if_installed())
         dlg.exec()
         repo_root = self._settings.value("Server/repo_root", "")
         if repo_root and repo_root != self._repo_root:
